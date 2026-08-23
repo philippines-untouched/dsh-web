@@ -1,0 +1,60 @@
+# DeepSeek Harness — Web UI on a headless VM.
+#
+# Designed to run on the VM (Linux). The app binds 127.0.0.1:3080 inside the
+# VM's loopback and you reach it from your Mac via the SSH tunnel in
+# tunnel.sh. Do NOT switch to port publishing (`ports:`) here: docker-proxy
+# connects to the container's eth0, but dsh listens on loopback only — the
+# published port would be connection-refused. `network_mode: host` is what
+# makes the loopback binding reachable.
+#
+# First deploy:  docker compose up -d --build
+# Later:         docker compose up -d
+# Logs:          docker compose logs -f
+# One-shot task: docker compose run --rm dsh --profile headless "your task"
+
+services:
+  dsh:
+    # Default builds locally as dsh-web:local. Set DSH_IMAGE in .env to a
+    # registry image (then `docker compose pull`) for a pull-based deploy.
+    image: ${DSH_IMAGE:-dsh-web:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        DSH_VERSION: ${DSH_VERSION:-0.1.1-rc.2}
+
+    network_mode: host
+
+    # tini as PID 1 so SIGINT/SIGTERM reach dsh (it drains gracefully).
+    init: true
+    restart: unless-stopped
+
+    environment:
+      DSH_HOME: /dsh-home
+      # danger-full-access: the container itself is the isolation boundary.
+      # workspace-write requires a usable sandbox backend inside Docker
+      # (bubblewrap, or a Landlock-enforcing kernel) or agent bash calls
+      # fail closed with SANDBOX_UNAVAILABLE.
+      DSH_PERMISSION_MODE: ${DSH_PERMISSION_MODE:-danger-full-access}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+
+    volumes:
+      # Your workspace folder (VM path, set in .env) -> /workspace
+      - ${DSH_WORKSPACE:-./workspace}:/workspace
+      # All durable state: profiles, sessions, credentials, settings.
+      - dsh_home:/dsh-home
+
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3080/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+    logging:
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  dsh_home:
